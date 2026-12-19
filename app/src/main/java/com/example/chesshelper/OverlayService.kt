@@ -381,6 +381,15 @@ class OverlayService : Service() {
         onPositionChanged()
     }
 
+        private fun playHint() {
+        val h = board.hint
+        if (h == null) {
+            refreshStatus("Подсказки пока нет — подожди расчёт или нажми «Подсказка»")
+            return
+        }
+        applyMove(h)
+    }
+
     private fun undo() {
         if (history.size <= 1) return
         history.removeAt(history.size - 1); moves.removeAt(moves.size - 1)
@@ -389,7 +398,6 @@ class OverlayService : Service() {
         board.selected = -1; board.targets = emptyList()
         onPositionChanged()
     }
-
     private fun resetBoard() {
         val first = history[0]
         history.clear(); moves.clear()
