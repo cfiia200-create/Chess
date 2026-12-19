@@ -16,6 +16,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -31,13 +32,24 @@ class OverlayService : Service() {
     private lateinit var status: TextView
     private lateinit var levelBtn: Button
     private lateinit var autoBtn: Button
+    private lateinit var ghostBtn: Button
+    private lateinit var setupBtn: Button
+    private lateinit var orientBtn: Button
     private lateinit var body: LinearLayout
+    private val rows = ArrayList<LinearLayout>()
+    private var panelSize = 0
     private val handler = Handler(Looper.getMainLooper())
+
+    private var ghost: GhostView? = null
+    private lateinit var ghostParams: WindowManager.LayoutParams
+    private var ghostSize = 0
+    private var ghostSetup = false
+    private var ghostFlip = false
 
     private val history = ArrayList<Position>()
     private val moves = ArrayList<Move?>()
     private var levelIdx = 3
-    private var auto = false
+    private var auto = true
     private var gen = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -53,6 +65,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        Engine.cancel()
         removeOverlay()
         super.onDestroy()
     }
@@ -82,83 +95,98 @@ class OverlayService : Service() {
 
     private fun smallBtn(label: String, onClick: () -> Unit): Button = Button(this).apply {
         text = label
-        textSize = 11f
+        textSize = 10f
         isAllCaps = false
         minWidth = 0
         minimumWidth = 0
         minHeight = 0
         minimumHeight = 0
-        setPadding(dp(4), dp(6), dp(4), dp(6))
+        setPadding(dp(3), dp(5), dp(3), dp(5))
         setOnClickListener { onClick() }
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     }
 
-    private fun buildOverlay(start: Position) {
-        history.clear(); moves.clear()
-        history.add(start); moves.add(null)
+    private fun makeRow(vararg btns: Button): LinearLayout {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (b in btns) row.addView(b)
+        rows.add(row)
+        return row
+    }
 
+    private fun shortSide(): Int {
         val dm = resources.displayMetrics
-        val size = (minOf(dm.widthPixels, dm.heightPixels) * 0.85f).toInt()
+        return minOf(dm.widthPixels, dm.heightPixels)
+    }
+
+    private fun buildOverlay(start: Position) {
+        history.clear(); moves.clear(); rows.clear()
+        history.add(start); moves.add(null)
+        panelSize = (shortSide() * 0.58f).toInt()
 
         val bg = GradientDrawable().apply {
-            setColor(Color.parseColor("#EE263238"))
-            cornerRadius = dp(12).toFloat()
+            setColor(Color.parseColor("#D9263238"))
+            cornerRadius = dp(10).toFloat()
         }
         val r = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = bg
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
         }
 
-        // шапка: перетаскивание, свернуть, закрыть
+        // шапка: перетаскивание, размер, свернуть, закрыть
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(this).apply {
-            text = "♟ Chess Helper (тяни за заголовок)"
+            text = "♟ тяни"
             setTextColor(Color.WHITE)
-            textSize = 12f
+            textSize = 11f
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val smaller = smallBtn("A−") { resizePanel(0.85f) }
+        val bigger = smallBtn("A+") { resizePanel(1.18f) }
         val minBtn = smallBtn("–") {
             body.visibility = if (body.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
         val closeBtn = smallBtn("✕") { stopSelf() }
-        minBtn.layoutParams = LinearLayout.LayoutParams(dp(40), LinearLayout.LayoutParams.WRAP_CONTENT)
-        closeBtn.layoutParams = LinearLayout.LayoutParams(dp(40), LinearLayout.LayoutParams.WRAP_CONTENT)
-        header.addView(title); header.addView(minBtn); header.addView(closeBtn)
+        for (b in listOf(smaller, bigger, minBtn, closeBtn)) {
+            b.layoutParams = LinearLayout.LayoutParams(dp(34), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        header.addView(title)
+        header.addView(smaller); header.addView(bigger); header.addView(minBtn); header.addView(closeBtn)
         r.addView(header)
 
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         board = BoardView(this).apply {
             pos = start
-            layoutParams = LinearLayout.LayoutParams(size, size)
             onMove = { m -> applyMove(m) }
         }
         status = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 12f
-            setPadding(0, dp(4), 0, dp(4))
-            layoutParams = LinearLayout.LayoutParams(size, LinearLayout.LayoutParams.WRAP_CONTENT)
+            textSize = 11f
+            setPadding(0, dp(3), 0, dp(3))
         }
-        val row1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(size, LinearLayout.LayoutParams.WRAP_CONTENT)
+        levelBtn = smallBtn("") { levelIdx = (levelIdx + 1) % Engine.LEVELS.size; updateButtons(); onPositionChanged() }
+        autoBtn = smallBtn("") { auto = !auto; updateButtons(); onPositionChanged() }
+        ghostBtn = smallBtn("") { toggleGhost() }
+        setupBtn = smallBtn("") { toggleSetup() }
+        orientBtn = smallBtn("") {
+            ghostFlip = !ghostFlip
+            ghost?.let { it.flipped = ghostFlip; it.invalidate() }
+            updateButtons()
         }
-        row1.addView(smallBtn("Подсказка") { analyze() })
-        row1.addView(smallBtn("← Ход") { undo() })
-        row1.addView(smallBtn("Сброс") { resetBoard() })
-        row1.addView(smallBtn("Перевернуть") { board.flipped = !board.flipped; board.invalidate() })
-        val row2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(size, LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
-        levelBtn = smallBtn("") { levelIdx = (levelIdx + 1) % Engine.LEVELS.size; updateButtons(); clearHint() }
-        autoBtn = smallBtn("") { auto = !auto; updateButtons(); if (auto) analyze() else clearHint() }
-        row2.addView(levelBtn); row2.addView(autoBtn)
 
-        body.addView(board); body.addView(status); body.addView(row1); body.addView(row2)
+        body.addView(board)
+        body.addView(status)
+        body.addView(makeRow(
+            smallBtn("Подсказка") { analyze() },
+            smallBtn("← Ход") { undo() },
+            smallBtn("Сброс") { resetBoard() },
+            smallBtn("⇅") { board.flipped = !board.flipped; board.invalidate() }
+        ))
+        body.addView(makeRow(levelBtn, autoBtn))
+        body.addView(makeRow(ghostBtn, setupBtn, orientBtn))
         r.addView(body)
 
         params = WindowManager.LayoutParams(
@@ -169,8 +197,8 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(8)
-            y = dp(80)
+            x = dp(4)
+            y = dp(60)
         }
 
         var startX = 0; var startY = 0; var touchX = 0f; var touchY = 0f
@@ -189,26 +217,160 @@ class OverlayService : Service() {
         }
 
         root = r
+        applySize()
         wm.addView(r, params)
         updateButtons()
         refreshStatus(null)
+        if (auto) analyze()
+    }
+
+    private fun applySize() {
+        board.layoutParams = LinearLayout.LayoutParams(panelSize, panelSize)
+        status.layoutParams = LinearLayout.LayoutParams(panelSize, LinearLayout.LayoutParams.WRAP_CONTENT)
+        for (row in rows) {
+            row.layoutParams = LinearLayout.LayoutParams(panelSize, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        root?.let { try { wm.updateViewLayout(it, params) } catch (_: Exception) {} }
+    }
+
+    private fun resizePanel(f: Float) {
+        panelSize = (panelSize * f).toInt().coerceIn(dp(150), (shortSide() * 0.95f).toInt())
+        applySize()
     }
 
     private fun removeOverlay() {
+        hideGhost()
         root?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         root = null
     }
 
+    // ---------- слой поверх игры ----------
+
+    private fun ghostFlags(touchable: Boolean): Int {
+        var f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        if (!touchable) f = f or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        return f
+    }
+
+    private fun showGhost() {
+        if (ghost != null) return
+        val dm = resources.displayMetrics
+        ghostSize = shortSide()
+        val g = GhostView(this)
+        g.flipped = ghostFlip
+        g.hint = board.hint
+        ghostParams = WindowManager.LayoutParams(
+            ghostSize, ghostSize,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            ghostFlags(false),
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = (dm.heightPixels - ghostSize) / 2
+        }
+        wm.addView(g, ghostParams)
+        ghost = g
+        attachGhostTouch(g)
+        // панель должна оставаться поверх слоя, иначе её кнопки не нажать
+        root?.let {
+            try { wm.removeView(it); wm.addView(it, params) } catch (_: Exception) {}
+        }
+    }
+
+    private fun hideGhost() {
+        ghost?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        ghost = null
+        ghostSetup = false
+    }
+
+    private fun setGhostSetup(on: Boolean) {
+        val g = ghost ?: return
+        ghostSetup = on
+        g.setup = on
+        ghostParams.flags = ghostFlags(on)
+        try { wm.updateViewLayout(g, ghostParams) } catch (_: Exception) {}
+        g.invalidate()
+    }
+
+    private fun toggleGhost() {
+        if (ghost == null) {
+            showGhost()
+            setGhostSetup(true) // сразу режим настройки, чтобы совместить сетку с доской
+        } else {
+            hideGhost()
+        }
+        updateButtons()
+    }
+
+    private fun toggleSetup() {
+        if (ghost == null) {
+            showGhost()
+            setGhostSetup(true)
+        } else {
+            setGhostSetup(!ghostSetup)
+        }
+        updateButtons()
+    }
+
+    private fun attachGhostTouch(g: GhostView) {
+        var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
+        val sd = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(d: ScaleGestureDetector): Boolean {
+                val dm = resources.displayMetrics
+                val maxSize = maxOf(dm.widthPixels, dm.heightPixels) * 2
+                ghostSize = (ghostSize * d.scaleFactor).toInt().coerceIn(dp(120), maxSize)
+                ghostParams.width = ghostSize
+                ghostParams.height = ghostSize
+                try { wm.updateViewLayout(g, ghostParams) } catch (_: Exception) {}
+                return true
+            }
+        })
+        g.setOnTouchListener { _, e ->
+            sd.onTouchEvent(e)
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                    sx = ghostParams.x; sy = ghostParams.y; tx = e.rawX; ty = e.rawY
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!sd.isInProgress && e.pointerCount == 1) {
+                        ghostParams.x = sx + (e.rawX - tx).toInt()
+                        ghostParams.y = sy + (e.rawY - ty).toInt()
+                        try { wm.updateViewLayout(g, ghostParams) } catch (_: Exception) {}
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    private fun syncGhost() {
+        ghost?.let { it.hint = board.hint; it.invalidate() }
+    }
+
+    // ---------- логика ----------
+
     private fun updateButtons() {
-        levelBtn.text = "Уровень: " + Engine.LEVELS[levelIdx].name
+        levelBtn.text = "Ур.: " + Engine.LEVELS[levelIdx].name
         autoBtn.text = if (auto) "Авто: вкл" else "Авто: выкл"
+        ghostBtn.text = if (ghost != null) "На экране: вкл" else "На экране: выкл"
+        setupBtn.text = if (ghostSetup) "Готово" else "Настроить"
+        orientBtn.text = "Внизу: " + (if (ghostFlip) "чёрные" else "белые")
     }
 
     private fun clearHint() {
         gen++
+        Engine.cancel()
         board.hint = null
         board.invalidate()
+        syncGhost()
         refreshStatus(null)
+    }
+
+    private fun onPositionChanged() {
+        clearHint()
+        if (auto) analyze()
     }
 
     private fun applyMove(m: Move) {
@@ -216,8 +378,7 @@ class OverlayService : Service() {
         history.add(next); moves.add(m)
         board.pos = next
         board.lastMove = m
-        clearHint()
-        if (auto) analyze()
+        onPositionChanged()
     }
 
     private fun undo() {
@@ -226,8 +387,7 @@ class OverlayService : Service() {
         board.pos = history.last()
         board.lastMove = moves.last()
         board.selected = -1; board.targets = emptyList()
-        clearHint()
-        if (auto) analyze()
+        onPositionChanged()
     }
 
     private fun resetBoard() {
@@ -237,8 +397,7 @@ class OverlayService : Service() {
         board.pos = first
         board.lastMove = null
         board.selected = -1; board.targets = emptyList()
-        clearHint()
-        if (auto) analyze()
+        onPositionChanged()
     }
 
     private fun pieceName(pc: Int) = arrayOf("", "пешка", "конь", "слон", "ладья", "ферзь", "король")[abs(pc)]
@@ -258,6 +417,7 @@ class OverlayService : Service() {
     private fun analyze() {
         val snapshot = board.pos
         val lv = Engine.LEVELS[levelIdx]
+        Engine.cancel()
         val myGen = ++gen
         status.text = "Думаю…"
         Thread {
@@ -269,9 +429,10 @@ class OverlayService : Service() {
                 } else {
                     board.hint = r.move
                     board.invalidate()
+                    syncGhost()
                     val name = pieceName(snapshot.b[r.move.from])
                     refreshStatus(
-                        "Лучший ход: $name ${Sq.name(r.move.from)}→${Sq.name(r.move.to)}\n" +
+                        "Лучший: $name ${Sq.name(r.move.from)}→${Sq.name(r.move.to)}\n" +
                             "Оценка: ${r.scoreText()} · глубина ${r.depth}"
                     )
                 }
