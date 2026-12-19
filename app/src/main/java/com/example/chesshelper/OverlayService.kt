@@ -185,7 +185,7 @@ class OverlayService : Service() {
             smallBtn("Сброс") { resetBoard() },
             smallBtn("⇅") { board.flipped = !board.flipped; board.invalidate() }
         ))
-        body.addView(makeRow(levelBtn, autoBtn))
+        body.addView(makeRow(levelBtn, autoBtn, smallBtn("▶ Сыграть") { playHint() }))
         body.addView(makeRow(ghostBtn, setupBtn, orientBtn))
         r.addView(body)
 
